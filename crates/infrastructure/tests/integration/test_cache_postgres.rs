@@ -40,6 +40,7 @@ mod serial_tests {
         data::InstrumentClose,
         enums::{
             CurrencyType, InstrumentCloseType, LiquiditySide, OrderSide, OrderType, TimeInForce,
+            TrailingOffsetType, TriggerType,
         },
         events::{
             OrderEventAny,
@@ -63,6 +64,7 @@ mod serial_tests {
         position::Position,
         types::{Currency, Money, Price, Quantity},
     };
+    use rust_decimal::Decimal;
     use sqlx::PgPool;
     use ustr::Ustr;
 
@@ -999,6 +1001,36 @@ mod serial_tests {
             .build();
         fill_voided.causation_id = Some(causation_id);
         assert_event_round_trip(&pool, &OrderEventAny::FillVoided(fill_voided)).await;
+
+        reset_test_database(&database).await;
+        database.close().unwrap();
+    }
+
+    /// An `OrderInitialized` for a trailing stop keeps its trailing offset and offset type.
+    ///
+    /// The offset (`$26`) is numeric text and the offset type (`$27`) is the `trailing_offset_type`
+    /// enum, so the enum cast must sit on the type column for the insert to succeed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_order_event_with_trailing_offset_round_trips() {
+        let mut database = get_test_pg_cache_database().await.unwrap();
+        let instrument_id = seed_order_event_dependencies(&database).await;
+        let pool = database.pool.clone();
+
+        let initialized = OrderInitializedSpec::builder()
+            .instrument_id(instrument_id)
+            .client_order_id(ClientOrderId::from(
+                format!("O-{}-trailing", UUID4::new()).as_str(),
+            ))
+            .order_side(OrderSide::Sell)
+            .order_type(OrderType::TrailingStopMarket)
+            .quantity(Quantity::from("1.0"))
+            .time_in_force(TimeInForce::Gtc)
+            .trigger_price(Price::from("1500.00"))
+            .trigger_type(TriggerType::LastPrice)
+            .trailing_offset(Decimal::new(155, 1))
+            .trailing_offset_type(TrailingOffsetType::Price)
+            .build();
+        assert_event_round_trip(&pool, &OrderEventAny::Initialized(initialized)).await;
 
         reset_test_database(&database).await;
         database.close().unwrap();
